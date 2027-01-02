@@ -42,7 +42,8 @@ const sourceMapSupport = new SourceMapSupport();
 function freezeConsole(
   testConsole: BufferedConsole | CustomConsole | NullConsole,
   config: Config.ProjectConfig,
-) {
+): () => void {
+  const previous = Object.getOwnPropertyDescriptor(testConsole, '_log');
   // @ts-expect-error: `_log` is `private` - we should figure out some proper API here
   testConsole._log = function fakeConsolePush(
     _type: LogType,
@@ -67,6 +68,14 @@ function freezeConsole(
 
     process.stderr.write(`\n${formattedError}\n`);
     process.exitCode = 1;
+  };
+
+  return () => {
+    if (previous) {
+      Object.defineProperty(testConsole, '_log', previous);
+    } else {
+      Reflect.deleteProperty(testConsole, '_log');
+    }
   };
 }
 
@@ -314,6 +323,7 @@ async function runTestInternal(
         runtime,
         path,
         sendMessageToJest,
+        () => freezeConsole(testConsole, projectConfig),
       );
     } catch (error: any) {
       // Access all stacks before uninstalling sourcemaps

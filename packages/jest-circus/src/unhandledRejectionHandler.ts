@@ -116,6 +116,7 @@ const collectPendingRejections = (
 export const unhandledRejectionHandler = (
   runtime: Runtime,
   waitForUnhandledRejections: boolean,
+  freezeConsole?: () => () => void,
 ): Circus.EventHandler => {
   const retries: Array<{
     errorsByPromise: Circus.TestEntry['unhandledRejectionErrorByPromise'];
@@ -217,8 +218,14 @@ export const unhandledRejectionHandler = (
       collectPendingRejections(state, event.describeBlock);
     } else if (event.name === 'run_finish' || event.name === 'teardown') {
       if (event.name === 'run_finish') {
-        // Include work left by afterAll and the environment's run_finish handler.
-        await untilNextEventLoopTurn();
+        // A log during this extra turn would otherwise escape the runner's
+        // check. The environment can still log in its teardown handler.
+        const restoreConsole = freezeConsole?.();
+        try {
+          await untilNextEventLoopTurn();
+        } finally {
+          restoreConsole?.();
+        }
         collectPendingRejections(state, state.rootDescribeBlock);
       }
 

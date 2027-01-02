@@ -41,6 +41,7 @@ export type TestFramework = (
   runtime: RuntimeType,
   testPath: string,
   sendMessageToJest?: TestFileEvent,
+  freezeConsole?: () => () => void,
 ) => Promise<TestResult>;
 
 export type TestRunnerOptions = {

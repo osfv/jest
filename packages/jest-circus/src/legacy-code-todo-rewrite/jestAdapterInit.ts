@@ -75,6 +75,7 @@ export const initialize = async ({
   config,
   environment,
   formatStack,
+  freezeConsole,
   runtime,
   globalConfig,
   localRequire,
@@ -86,6 +87,7 @@ export const initialize = async ({
   config: Config.ProjectConfig;
   environment: JestEnvironment;
   formatStack?: StackFormatter;
+  freezeConsole?: () => () => void;
   runtime: Runtime;
   globalConfig: Config.GlobalConfig;
   localRequire: <T = unknown>(path: string) => T;
@@ -202,7 +204,11 @@ export const initialize = async ({
   }
 
   addEventHandler(
-    unhandledRejectionHandler(runtime, globalConfig.waitForUnhandledRejections),
+    unhandledRejectionHandler(
+      runtime,
+      globalConfig.waitForUnhandledRejections,
+      freezeConsole,
+    ),
   );
 
   // Return it back to the outer scope (test runner outside the VM).

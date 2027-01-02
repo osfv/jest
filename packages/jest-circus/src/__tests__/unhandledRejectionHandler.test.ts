@@ -102,6 +102,27 @@ test('adds owned unhandled rejections without vetoing describe retries', async (
   expect(runtime.leaveTestCode).toHaveBeenCalledTimes(4);
 });
 
+test('freezes the console only during the final turn before teardown', async () => {
+  resetState();
+  const state = getState();
+  const events: Array<string> = [];
+  const handler = unhandledRejectionHandler({} as Runtime, true, () => {
+    events.push('freeze');
+    return () => events.push('restore');
+  });
+
+  await handler(
+    {describeBlock: state.rootDescribeBlock, name: 'run_describe_finish'},
+    state,
+  );
+  expect(events).toEqual([]);
+
+  setImmediate(() => events.push('late log'));
+  await handler({name: 'run_finish'}, state);
+
+  expect(events).toEqual(['freeze', 'late log', 'restore']);
+});
+
 test('drains global unhandled rejections before the run result is created', async () => {
   resetState();
   const state = getState();

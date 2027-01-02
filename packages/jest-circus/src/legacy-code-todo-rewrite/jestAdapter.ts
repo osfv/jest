@@ -25,6 +25,7 @@ const jestAdapter = async (
   runtime: Runtime,
   testPath: string,
   sendMessageToJest?: TestFileEvent,
+  freezeConsole?: () => () => void,
 ): Promise<TestResult> => {
   const frameworkInitializer = runtime.requireInternalModule<
     typeof import('./jestAdapterInit')
@@ -39,6 +40,7 @@ const jestAdapter = async (
       runtime,
       testPath,
       sendMessageToJest,
+      freezeConsole,
     );
   } catch (error) {
     // Node reports the rejections from loading the file after the microtask
@@ -61,6 +63,7 @@ const runTestFile = async (
   runtime: Runtime,
   testPath: string,
   sendMessageToJest?: TestFileEvent,
+  freezeConsole?: () => () => void,
 ): Promise<TestResult> => {
   const {
     collectTestsWithoutRunning,
@@ -73,6 +76,7 @@ const runTestFile = async (
     config,
     environment,
     formatStack: Error.prepareStackTrace,
+    freezeConsole,
     globalConfig,
     localRequire: runtime.requireModule.bind(runtime),
     parentProcess: process,
