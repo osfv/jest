@@ -63,8 +63,12 @@ async function runAndExit(
         }
 
         const code = Object.getOwnPropertyDescriptor(cause, 'code')?.value;
-        const prefix = typeof code === 'string' ? `[${code}] ` : '';
-        console.error(chalk.red(`\n[cause]: ${prefix}${cause.stack || cause}`));
+        if (code !== 'MODULE_NOT_FOUND' || !hasModuleSummary(current, cause)) {
+          const prefix = typeof code === 'string' ? `[${code}] ` : '';
+          console.error(
+            chalk.red(`\n[cause]: ${prefix}${cause.stack || cause}`),
+          );
+        }
         current = cause;
       }
     }
@@ -72,6 +76,26 @@ async function runAndExit(
     exit(1);
     throw error;
   }
+}
+
+// jest-config includes the missing loader's error in its message but
+// deliberately leaves out Node's require stack.
+function hasModuleSummary(parent: Error, cause: Error): boolean {
+  const summary = Object.getOwnPropertyDescriptor(parent, 'message')?.value;
+  const message = Object.getOwnPropertyDescriptor(cause, 'message')?.value;
+  if (typeof summary !== 'string' || typeof message !== 'string') {
+    return false;
+  }
+
+  const [reason, nextLine] = message.split('\n', 2);
+  return (
+    nextLine === 'Require stack:' &&
+    summary
+      .split('\n')
+      .some(
+        (line, index) => index > 0 && line.trimStart() === `Error: ${reason}`,
+      )
+  );
 }
 
 // Prints the help, the version, or what is wrong with the arguments.
