@@ -6,12 +6,15 @@
  */
 
 import exit from 'exit-x';
-import {runCLI} from '@jest/core';
+import {isPrintedError, runCLI} from '@jest/core';
 import {run} from '../run';
 
 jest.mock('exit-x');
 jest.mock('../parseValidArgv', () => () => ({$0: 'jest', _: []}));
-jest.mock('@jest/core', () => ({runCLI: jest.fn()}));
+jest.mock('@jest/core', () => ({
+  isPrintedError: jest.fn(() => false),
+  runCLI: jest.fn(),
+}));
 
 afterEach(() => {
   jest.restoreAllMocks();
@@ -26,6 +29,16 @@ async function reportError(error: Error) {
   expect(exit).toHaveBeenCalledWith(1);
   return stderr.mock.calls.flat().join('\n');
 }
+
+test('skips the whole cause chain when core already printed the error', async () => {
+  const error = new Error('resolver failed', {cause: new Error('bad binding')});
+  jest.mocked(isPrintedError).mockReturnValueOnce(true);
+
+  const output = await reportError(error);
+
+  expect(isPrintedError).toHaveBeenCalledWith(error);
+  expect(output).toBe('');
+});
 
 test('prints each cause once even when the chain is circular', async () => {
   const cause = Object.assign(new Error('broken binding'), {
