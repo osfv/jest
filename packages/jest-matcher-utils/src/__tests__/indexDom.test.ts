@@ -11,6 +11,24 @@
 
 import {printDiffOrStringify, stringify} from '../';
 
+test('prints a DOMException in a diff without reading its stack', () => {
+  const error = new DOMException('Access denied', 'SecurityError');
+  const getStack = jest.fn();
+  Object.defineProperty(error, 'stack', {get: getStack});
+
+  const diff = printDiffOrStringify(
+    {error},
+    {error: new DOMException('Cancelled', 'AbortError')},
+    'Expected',
+    'Received',
+    false,
+  );
+
+  expect(diff).toContain('[SecurityError: Access denied]');
+  expect(diff).toContain('[AbortError: Cancelled]');
+  expect(getStack).not.toHaveBeenCalled();
+});
+
 test('stringify() prints the state of a file', () => {
   expect(stringify([new File(['a'], 'a.png')])).toBe(
     '[File {"name": "a.png", "size": 1, "type": ""}]',
