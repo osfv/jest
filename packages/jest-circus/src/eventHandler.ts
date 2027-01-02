@@ -32,10 +32,6 @@ const eventHandler: Circus.EventHandler = (event, state) => {
       state.includeTestLocationInResult = true;
       break;
     }
-    case 'hook_start': {
-      event.hook.seenDone = false;
-      break;
-    }
     case 'start_describe_definition': {
       const {blockName, mode} = event;
       const {currentDescribeBlock, currentlyRunningTest} = state;
@@ -121,7 +117,6 @@ const eventHandler: Circus.EventHandler = (event, state) => {
         asyncError,
         fn,
         parent,
-        seenDone: false,
         timeout,
         type,
       });
@@ -178,7 +173,12 @@ const eventHandler: Circus.EventHandler = (event, state) => {
 
       if (type === 'beforeAll') {
         invariant(describeBlock, 'always present for `*All` hooks');
-        addErrorToEachTestUnderDescribe(describeBlock, error, asyncError);
+        addErrorToEachTestUnderDescribe(
+          describeBlock,
+          error,
+          asyncError,
+          state,
+        );
       } else if (type === 'afterAll') {
         // Attaching `afterAll` errors to each test makes execution flow
         // too complicated, so we'll consider them to be global.
@@ -211,10 +211,6 @@ const eventHandler: Circus.EventHandler = (event, state) => {
       event.test.invocations += 1;
       break;
     }
-    case 'test_fn_start': {
-      event.test.seenDone = false;
-      break;
-    }
     case 'test_fn_failure': {
       const {
         error,
@@ -228,6 +224,7 @@ const eventHandler: Circus.EventHandler = (event, state) => {
         event.test.retryReasons.push(...event.test.errors);
       }
       event.test.errors = [];
+      event.test.failedAttempts += 1;
       break;
     }
     case 'run_start': {

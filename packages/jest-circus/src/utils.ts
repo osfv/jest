@@ -6,7 +6,6 @@
  */
 
 import * as path from 'node:path';
-import * as timers from 'node:timers/promises';
 import co from 'co';
 import isGeneratorFn from 'is-generator-fn';
 import slash from 'slash';
@@ -30,15 +29,6 @@ import {getTestExecutionContext} from './testExecutionContext';
 const stackUtils = new StackUtils({cwd: 'A path that does not exist'});
 
 const jestEachBuildDir = slash(path.dirname(require.resolve('jest-each')));
-
-// Capture the host timers before tests can mock them. A jsdom window may
-// already be closed, in which case its timers never fire.
-const {setImmediate, setTimeout: delay} = timers;
-
-export const untilNextEventLoopTurn = async (): Promise<void> => {
-  // Either phase can run first. Keep the error listeners for both.
-  await Promise.all([setImmediate(), delay(0)]);
-};
 
 function takesDoneCallback(fn: Circus.AsyncFn): fn is Global.DoneTakingTestFn {
   return fn.length > 0;
@@ -64,10 +54,12 @@ export const makeDescribe = (
   return {
     type: 'describeBlock', // eslint-disable-next-line sort-keys
     children: [],
+    failedSetups: 0,
     hooks: [],
     mode: _mode,
     name: convertDescriptorToString(name),
     parent,
+    setupPassed: false,
   };
 };
 
@@ -86,6 +78,7 @@ export const makeTest = (
   concurrent,
   duration: null,
   errors: [],
+  failedAttempts: 0,
   failing,
   fn,
   invocations: 0,
@@ -94,27 +87,31 @@ export const makeTest = (
   numPassingAsserts: 0,
   parent,
   retryReasons: [],
-  seenDone: false,
   startedAt: null,
   status: null,
   timeout,
   unhandledRejectionErrorByPromise: new Map(),
 });
 
-// Traverse the tree of describe blocks and return true if at least one describe
-// block has an enabled test.
-const hasEnabledTest = (describeBlock: Circus.DescribeBlock): boolean => {
-  const {hasFocusedTests, testNamePattern} = getState();
-  return describeBlock.children.some(child =>
+export const isTestSkipped = (
+  test: Circus.TestEntry,
+  {hasFocusedTests, testNamePattern}: Circus.State,
+  parentSkipped = test.parent.mode === 'skip',
+): boolean =>
+  parentSkipped ||
+  test.mode === 'skip' ||
+  (hasFocusedTests && test.mode === undefined) ||
+  (testNamePattern != null && !testNamePattern.test(getTestID(test)));
+
+const isTestEnabled = (test: Circus.TestEntry, state = getState()): boolean =>
+  test.mode !== 'todo' && !isTestSkipped(test, state);
+
+const hasEnabledTest = (describeBlock: Circus.DescribeBlock): boolean =>
+  describeBlock.children.some(child =>
     child.type === 'describeBlock'
       ? hasEnabledTest(child)
-      : !(
-          child.mode === 'skip' ||
-          (hasFocusedTests && child.mode !== 'only') ||
-          (testNamePattern && !testNamePattern.test(getTestID(child)))
-        ),
+      : isTestEnabled(child),
   );
-};
 
 type DescribeHooks = {
   beforeAll: Array<Circus.Hook>;
@@ -152,11 +149,6 @@ type TestHooks = {
 
 export const getEachHooksForTest = (test: Circus.TestEntry): TestHooks => {
   const result: TestHooks = {afterEach: [], beforeEach: []};
-  if (test.concurrent) {
-    // *Each hooks are not run for concurrent tests
-    return result;
-  }
-
   let block: Circus.DescribeBlock | undefined | null = test.parent;
 
   do {
@@ -211,6 +203,8 @@ export const callAsyncCircusFn = (
 ): Promise<unknown> => {
   let timeoutID: NodeJS.Timeout;
   let completed = false;
+  // Not on `testOrHook`: concurrent tests can run the same hook at once.
+  let seenDone = false;
 
   const {fn, asyncError} = testOrHook;
   invariant(fn, 'Tests and hooks should have a function when they are called');
@@ -245,7 +239,7 @@ export const callAsyncCircusFn = (
         // We need to keep a stack here before the promise tick
         const errorAtDone = new ErrorWithStack(undefined, done);
 
-        if (!completed && testOrHook.seenDone) {
+        if (!completed && seenDone) {
           errorAtDone.message =
             'Expected done to be called once, but it was called multiple times.';
 
@@ -258,7 +252,7 @@ export const callAsyncCircusFn = (
           throw errorAtDone;
         }
         if (!completed) {
-          testOrHook.seenDone = true;
+          seenDone = true;
         }
 
         // Use `Promise.resolve` to allow the event loop to go a single tick in case `done` is called synchronously
@@ -343,20 +337,47 @@ export const getTestDuration = (test: Circus.TestEntry): number | null => {
   return typeof startedAt === 'number' ? Date.now() - startedAt : null;
 };
 
-export const makeRunResult = (
-  describeBlock: Circus.DescribeBlock,
+export const makeUnhandledErrorsResult = (
   unhandledErrors: Circus.State['unhandledErrors'],
-): Circus.RunResult => {
+): Pick<Circus.RunResult, 'unhandledErrors' | 'unhandledErrorsDetailed'> => {
   const unhandledErrorsDetailed = unhandledErrors.map(_getError);
 
   return {
-    testResults: makeTestResults(describeBlock),
     unhandledErrors: unhandledErrorsDetailed.map(flattenErrorStack),
     unhandledErrorsDetailed,
   };
 };
 
-const getTestNamesPath = (test: Circus.TestEntry): Circus.TestNamesPath => {
+export const makeRunResult = (
+  describeBlock: Circus.DescribeBlock,
+  unhandledErrors: Circus.State['unhandledErrors'],
+): Circus.RunResult => ({
+  retriedSetups: makeRetriedSetups(describeBlock),
+  testResults: makeTestResults(describeBlock),
+  ...makeUnhandledErrorsResult(unhandledErrors),
+});
+
+const makeRetriedSetups = (
+  describeBlock: Circus.DescribeBlock,
+): Circus.RunResult['retriedSetups'] => {
+  const retriedSetups = describeBlock.children.flatMap(child =>
+    child.type === 'describeBlock' ? makeRetriedSetups(child) : [],
+  );
+  if (describeBlock.failedSetups > 0) {
+    retriedSetups.unshift({
+      failedAttempts: describeBlock.failedSetups,
+      status: describeBlock.setupPassed ? 'passed' : 'failed',
+      titles: getTestNamesPath(describeBlock).filter(
+        name => name !== ROOT_DESCRIBE_BLOCK_NAME,
+      ),
+    });
+  }
+  return retriedSetups;
+};
+
+const getTestNamesPath = (
+  test: Circus.TestEntry | Circus.DescribeBlock,
+): Circus.TestNamesPath => {
   const titles = [];
   let parent: Circus.TestEntry | Circus.DescribeBlock | undefined = test;
   do {
@@ -404,6 +425,7 @@ export const makeSingleTestResult = (
     duration: test.duration,
     errors: errorsDetailed.map(flattenErrorStack),
     errorsDetailed,
+    failedAttempts: test.failedAttempts,
     failing: test.failing,
     invocations: test.invocations,
     location,
@@ -458,23 +480,6 @@ export const getTestID = (test: Circus.TestEntry): string => {
   return testId;
 };
 
-const formatThrown = (value: unknown) =>
-  `thrown: ${prettyFormat(value, {maxDepth: 3})}`;
-
-// During collection no test or hook has run, so there is no async stack
-// to attach to a thrown value. Capturing one here would point into Circus.
-export const getCollectionError = (error: unknown): Error => {
-  if (error instanceof UnhandledPromiseRejection && !isError(error.cause)) {
-    return new UnhandledPromiseRejection(formatThrown(error.cause));
-  }
-  if (isError(error)) {
-    return error;
-  }
-  const thrown = new Error(formatThrown(error));
-  thrown.stack = thrown.message;
-  return thrown;
-};
-
 const _getError = (
   errors?: Circus.Exception | [Circus.Exception | undefined, Circus.Exception],
 ): Error => {
@@ -503,28 +508,34 @@ const _getError = (
   }
 
   if (asyncError) {
-    return new Error(formatThrown(error), {cause: asyncError});
+    const message = `thrown: ${prettyFormat(error, {maxDepth: 3})}`;
+    return new Error(message, {cause: asyncError});
   }
 
-  return new Error(formatThrown(error));
+  return new Error(`thrown: ${prettyFormat(error, {maxDepth: 3})}`);
 };
 
 export const isNestedDescribe = (
   describeBlock: Circus.DescribeBlock,
 ): boolean => describeBlock.parent?.parent !== undefined;
 
+// Circus instances share event handlers, but each has its own getState().
+// Handlers need the dispatcher's state to apply the right test filters.
 export const addErrorToEachTestUnderDescribe = (
   describeBlock: Circus.DescribeBlock,
   error: Circus.Exception,
   asyncError?: Circus.Exception,
+  state = getState(),
 ): void => {
   for (const child of describeBlock.children) {
     switch (child.type) {
       case 'describeBlock':
-        addErrorToEachTestUnderDescribe(child, error, asyncError);
+        addErrorToEachTestUnderDescribe(child, error, asyncError, state);
         break;
       case 'test':
-        child.errors.push(asyncError ? [error, asyncError] : error);
+        if (isTestEnabled(child, state)) {
+          child.errors.push(asyncError ? [error, asyncError] : error);
+        }
         break;
     }
   }
@@ -575,6 +586,7 @@ export const parseSingleTestResult = (
   return {
     ancestorTitles,
     duration: testResult.duration,
+    failedAttempts: testResult.failedAttempts,
     failing: testResult.failing,
     failureDetails: testResult.errorsDetailed,
     failureMessages: [...testResult.errors],

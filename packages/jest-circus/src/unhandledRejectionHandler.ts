@@ -5,12 +5,22 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+import * as timers from 'node:timers/promises';
 import type {Circus} from '@jest/types';
 import type Runtime from 'jest-runtime';
 import {invariant} from 'jest-util';
 import {UnhandledPromiseRejection} from './UnhandledPromiseRejection';
 import {shouldLogErrorsBeforeRetry} from './testExecutionContext';
-import {addErrorToEachTestUnderDescribe, untilNextEventLoopTurn} from './utils';
+import {addErrorToEachTestUnderDescribe} from './utils';
+
+// Capture the host timers before tests can mock them. A jsdom window may
+// already be closed, in which case its timers never fire.
+const {setImmediate, setTimeout: delay} = timers;
+
+const untilNextEventLoopTurn = async (): Promise<void> => {
+  // Either phase can run first. Keep the error listeners for both.
+  await Promise.all([setImmediate(), delay(0)]);
+};
 
 const takeUnhandledRejectionErrors = (
   state: Circus.State,
@@ -44,7 +54,12 @@ const addPendingHookRejections = (
   state.unhandledRejectionErrorByPromiseByHook.delete(hook);
   for (const error of errors) {
     if (hook.type === 'beforeAll') {
-      addErrorToEachTestUnderDescribe(hook.parent, error, hook.asyncError);
+      addErrorToEachTestUnderDescribe(
+        hook.parent,
+        error,
+        hook.asyncError,
+        state,
+      );
     } else if (hook.type === 'afterAll') {
       state.unhandledErrors.push([error, hook.asyncError]);
     }
@@ -90,11 +105,10 @@ const addPendingTestRejectionsUnderDescribe = (
   }
 };
 
-const collectPendingRejections = async (
+const collectPendingRejections = (
   state: Circus.State,
   describeBlock: Circus.DescribeBlock,
-): Promise<void> => {
-  await untilNextEventLoopTurn();
+): void => {
   addPendingHookRejectionsUnderDescribe(state, describeBlock);
   addPendingTestRejectionsUnderDescribe(state, describeBlock);
 };
@@ -130,7 +144,12 @@ export const unhandledRejectionHandler = (
       if (type === 'beforeAll') {
         invariant(describeBlock, 'always present for `*All` hooks');
         for (const error of errors) {
-          addErrorToEachTestUnderDescribe(describeBlock, error, asyncError);
+          addErrorToEachTestUnderDescribe(
+            describeBlock,
+            error,
+            asyncError,
+            state,
+          );
         }
       } else if (type === 'afterAll') {
         // Attaching `afterAll` errors to each test makes execution flow
@@ -186,17 +205,21 @@ export const unhandledRejectionHandler = (
         });
       }
       test.unhandledRejectionErrorByPromise = new Map();
-    } else if (
-      event.name === 'run_describe_finish' &&
-      (waitForUnhandledRejections ||
-        state.describeRetryOptions.has(event.describeBlock))
-    ) {
-      // A describe retry needs its own result before the next attempt.
-      await collectPendingRejections(state, event.describeBlock);
+    } else if (event.name === 'run_describe_finish') {
+      if (
+        waitForUnhandledRejections ||
+        state.describeRetryOptions.has(event.describeBlock)
+      ) {
+        // A describe retry needs its own result before the next attempt.
+        await untilNextEventLoopTurn();
+      }
+
+      collectPendingRejections(state, event.describeBlock);
     } else if (event.name === 'run_finish' || event.name === 'teardown') {
       if (event.name === 'run_finish') {
         // Include work left by afterAll and the environment's run_finish handler.
-        await collectPendingRejections(state, state.rootDescribeBlock);
+        await untilNextEventLoopTurn();
+        collectPendingRejections(state, state.rootDescribeBlock);
       }
 
       // Insert from the last attempt backwards to preserve earlier indices.

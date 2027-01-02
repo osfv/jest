@@ -5,6 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+import {setImmediate} from 'node:timers/promises';
 import type {JestEnvironment} from '@jest/environment';
 import {
   type TestFileEvent,
@@ -40,6 +41,9 @@ const jestAdapter = async (
       sendMessageToJest,
     );
   } catch (error) {
+    // Node reports the rejections from loading the file after the microtask
+    // queue is empty. Without a listener, they would crash the process.
+    await setImmediate();
     try {
       await frameworkInitializer.teardown();
     } catch {
@@ -61,6 +65,7 @@ const runTestFile = async (
   const {
     collectTestsWithoutRunning,
     initialize,
+    isInConcurrentTest,
     runAndTransformResultsToJestFormat,
   } = frameworkInitializer;
 
@@ -87,6 +92,12 @@ const runTestFile = async (
   }
 
   globals.beforeEach(() => {
+    // These options reset the whole test file, which would break the concurrent
+    // tests that are still running.
+    if (isInConcurrentTest()) {
+      return;
+    }
+
     if (config.resetModules) {
       runtime.resetModules();
     }
@@ -135,8 +146,12 @@ const runTestFile = async (
   }
 
   if (globalConfig.collectTests) {
+    // Node reports the rejections from loading the file after the microtask
+    // queue is empty. Without a listener, they would crash the process.
+    await setImmediate();
     const results = await collectTestsWithoutRunning({
       config,
+      globalConfig,
       testPath,
     });
     return copyTestResult(results);
